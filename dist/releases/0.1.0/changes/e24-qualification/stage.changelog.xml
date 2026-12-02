@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                      http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+<include file="e24_owner/package_specs/greeting_contract.sql" relativeToChangelogFile="true"/>
+<include file="e24_owner/package_specs/hello_entry_api.sql" relativeToChangelogFile="true"/>
+<include file="e24_owner/package_specs/secure_greetings.sql" relativeToChangelogFile="true"/>
+<include file="e24_owner/tables/country_permissions.sql" relativeToChangelogFile="true"/>
+<include file="e24_owner/tables/greeting_audit.sql" relativeToChangelogFile="true"/>
+<include file="e24_owner/tables/greeting_requests.sql" relativeToChangelogFile="true"/>
+<include file="e24_owner/tables/hello_entries.sql" relativeToChangelogFile="true"/>
+<include file="e24_owner/package_bodies/greeting_contract.sql" relativeToChangelogFile="true"/>
+<include file="e24_owner/package_bodies/hello_entry_api.sql" relativeToChangelogFile="true"/>
+<include file="e24_owner/package_bodies/secure_greetings.sql" relativeToChangelogFile="true"/>
+<include file="e24_owner/ref_constraints/greeting_audit.e24_owner.greeting_requests.sql" relativeToChangelogFile="true"/>
+</databaseChangeLog>

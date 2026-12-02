@@ -1,0 +1,11 @@
+{
+  "importedPublicSource": "rstyczynski/APEX_CICD_E.24-verifier",
+  "sourceCommit": "b16a97b178312800df8b087e59d9906ec7d6c1b7",
+  "unchangedSharedFiles": {
+    "lib/core.cjs": "0f19c78ae04acd19a2a4b891ac5407aa0a054fe002014f13b90a73323397eb7b",
+    "lib/auth.cjs": "7ac0afb77af0fee868812b575a362d238f93a1755057ade96540804c7d1ba261",
+    "bin/apxTest.cjs": "0c18c49769629b35e29caaa685d6265bbabfe2ac22a3b88d52c662d2d5242fda",
+    "action/index.cjs": "76a976db83e6cae993b1d1ab41f133a7421a1e876d94684daf61b8dd20c5c955"
+  },
+  "scope": "Synthetic already-public fixture only; no private data/settings/credentials"
+}

@@ -1,0 +1,586 @@
+name: E25 native APEXlang replay and cleanup qualification
+run-name: E25 apxTest ${{ github.event.pull_request.number || inputs.correlation }}
+'on':
+  pull_request_target:
+    types:
+    - opened
+    - synchronize
+    - reopened
+    branches:
+    - develop
+    - main
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Candidate commit or branch to resolve immutably
+        required: true
+        default: main
+      base:
+        description: Comparison base to resolve immutably
+        required: true
+        default: main
+      mode:
+        type: choice
+        options:
+        - bulk
+        - selective
+        default: bulk
+      correlation:
+        required: true
+      candidate_pr:
+        description: Optional PR whose current proposed merge is validated and gated
+        required: false
+      cleanup_failure:
+        description: Controlled failure after real platform cleanup (qualification only)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: apxtest-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  oracle:
+    name: Native PROJECT and actual CLI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      candidate: ${{ steps.bind.outputs.candidate }}
+      controller: ${{ steps.bind.outputs.controller }}
+      base: ${{ steps.bind.outputs.base }}
+      required: ${{ steps.bind.outputs.required }}
+      head: ${{ steps.bind.outputs.head }}
+      pr: ${{ steps.bind.outputs.pr }}
+      release: ${{ steps.bind.outputs.release }}
+    env:
+      E24_RESULT_DIR: ${{ github.workspace }}/result
+      E24_SQLCL_VERSION: ${{ github.workspace }}/result/sqlcl-version.txt
+      E24_ARCHIVE: ${{ github.workspace }}/result/e24-cli-0.2.0.zip
+    steps:
+    - name: Bind transient private paths
+      run: "{\n  echo \"E24_PRIVATE_FILE=$RUNNER_TEMP/e24-private.json\"\n  echo \"E24_CAPTURE=$RUNNER_TEMP/capture\"\n  echo\
+        \ \"APXTEST_PREPARED_JSON=$RUNNER_TEMP/prepared.json\"\n} >> \"$GITHUB_ENV\"\n"
+    - name: Checkout approved controller
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        ref: ${{ vars.APXTEST_CONTROLLER }}
+        path: controller
+        persist-credentials: false
+    - name: Checkout candidate as data
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        ref: ${{ (github.event.pull_request.number || inputs.candidate_pr) && format('refs/pull/{0}/merge', github.event.pull_request.number
+          || inputs.candidate_pr) || inputs.candidate }}
+        path: candidate
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Set up Node runtime
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: '24'
+    - name: Install trusted pinned dependencies
+      working-directory: controller
+      run: npm ci --ignore-scripts
+    - name: Resolve and validate native merge parents and immutable policy
+      id: bind
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR: ${{ github.event.pull_request.number || inputs.candidate_pr }}
+        EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+        APXTEST_BASE_INPUT: ${{ inputs.base || github.event.pull_request.base.sha }}
+        MODE: ${{ inputs.mode }}
+      run: node controller/platform/bind.cjs
+    - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+      with:
+        distribution: temurin
+        java-version: '21'
+    - name: Install exact checksum-pinned SQLcl
+      run: 'mkdir -p result "$RUNNER_TEMP/private-sqlcl"
+
+        curl -fL --retry 3 https://download.oracle.com/otn_software/java/sqldeveloper/sqlcl-26.3.2.330.1443.zip -o "$RUNNER_TEMP/sqlcl.zip"
+
+        echo "3b808a192e86b1bba07c9d80c7378c555c6150f72cfe65a7ec3403a873e5bf69  $RUNNER_TEMP/sqlcl.zip" | sha256sum -c -
+
+        unzip -q "$RUNNER_TEMP/sqlcl.zip" -d "$RUNNER_TEMP/tools"
+
+        chmod +x "$RUNNER_TEMP/tools/sqlcl/bin/sql"
+
+        echo "$RUNNER_TEMP/tools/sqlcl/bin" >> "$GITHUB_PATH"
+
+        '
+    - name: Check exact toolchain before lifecycle processing
+      run: 'sql -version | tee result/sqlcl-version.txt
+
+        grep -Fx ''SQLcl: Release 26.3.2.0 Production Build: 26.3.2.330.1443'' result/sqlcl-version.txt
+
+        jq -e ''.sqlcl.version=="26.3.2.0" and .apex.apexlang==true'' candidate/.dbtools/project.config.json
+
+        node --test controller/support/checks.test.cjs controller/test/prepared-context.test.cjs
+
+        '
+    - name: Start isolated Oracle database
+      run: 'docker run -d --name e24-db -e ORACLE_RANDOM_PASSWORD=yes -p 127.0.0.1:1521:1521 --health-cmd healthcheck.sh --health-interval
+        10s --health-timeout 5s --health-retries 40 gvenzl/oracle-free@sha256:3251b285857ba46166279bcf9d4d00c0628335021bd2d0362dedf8b397e76eb5
+
+        # shellcheck disable=SC2016
+
+        timeout 480 bash -c ''until test "$(docker inspect --format="{{.State.Health.Status}}" e24-db)" = healthy; do sleep
+        5; done''
+
+        '
+    - name: Download exact APEX input
+      run: 'curl -fL --retry 3 https://download.oracle.com/otn_software/apex/apex_26.2.zip -o "$RUNNER_TEMP/apex.zip"
+
+        echo "50e27e5451435aa79205acbcd22ee44353d36d96768634695eb01b93fa02d782  $RUNNER_TEMP/apex.zip" | sha256sum -c -
+
+        unzip -q "$RUNNER_TEMP/apex.zip" -d "$RUNNER_TEMP/apex-input"
+
+        docker cp "$RUNNER_TEMP/apex-input/apex" e24-db:/tmp/apex
+
+        docker exec --user root e24-db chown -R oracle:oinstall /tmp/apex
+
+        '
+    - name: Install native APEX and verify registry
+      run: 'docker exec -i --workdir /tmp/apex e24-db sqlplus -s / as sysdba <<''SQL'' | tee result/apex-install.log
+
+        whenever sqlerror exit failure
+
+        alter session set container=FREEPDB1;
+
+        @apexins.sql SYSAUX SYSAUX TEMP /i/
+
+        select comp_id,version,status from dba_registry where comp_id=''APEX'';
+
+        exit
+
+        SQL
+
+        INPUT_LOG=result/apex-install.log node controller/support/checks.cjs output
+
+        '
+    - name: Install pinned native utPLSQL
+      run: 'curl -fL --retry 3 https://codeload.github.com/utPLSQL/utPLSQL/tar.gz/072dfbc1d0ed37f8da9c0ff87823906483ea3887
+        -o "$RUNNER_TEMP/ut.tar.gz"
+
+        mkdir "$RUNNER_TEMP/ut"
+
+        tar -xzf "$RUNNER_TEMP/ut.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/ut"
+
+        docker cp "$RUNNER_TEMP/ut/source" e24-db:/tmp/ut
+
+        docker exec --user root e24-db chown -R oracle:oinstall /tmp/ut
+
+        pw=$(openssl rand -hex 24)
+
+        echo "::add-mask::$pw"
+
+        docker exec -i --workdir /tmp/ut e24-db sqlplus -s / as sysdba <<SQL | tee result/ut-install.log
+
+        whenever sqlerror exit failure
+
+        alter session set container=FREEPDB1;
+
+        @install_headless.sql UT3 $pw USERS
+
+        SQL
+
+        INPUT_LOG=result/ut-install.log node controller/support/checks.cjs output
+
+        '
+    - name: Create separate source reference and mapped target
+      run: 'pw=Aa1_$(openssl rand -hex 24)
+
+        echo "::add-mask::$pw"
+
+        export E24_PASSWORD="$pw"
+
+        node - <<''JS''
+
+        const fs=require(''fs''),p=process.env.E24_PASSWORD;
+
+        fs.writeFileSync(process.env.E24_PRIVATE_FILE,JSON.stringify({pdb:''FREEPDB1'',workspace:''E24_TARGET_APP'',application:812103,phase:''E24
+        native prepared-source qualification'',source:{user:''E24_OWNER'',password:p,connectString:''127.0.0.1:1521/FREEPDB1''},target:{user:''E24_TARGET'',password:p,connectString:''127.0.0.1:1521/FREEPDB1''}}),{mode:0o600});
+
+        JS
+
+        docker exec -i e24-db sqlplus -s / as sysdba <<SQL > result/context-prepare.log
+
+        set echo off verify off
+
+        whenever sqlerror exit failure
+
+        alter session set container=FREEPDB1;
+
+        alter user UT3 account lock;
+
+        create user E24_OWNER identified by "$pw" quota unlimited on users;
+
+        create user E24_TARGET identified by "$pw" quota unlimited on users;
+
+        grant create session,create table,create procedure,create view,create trigger,create synonym,create sequence to E24_OWNER,E24_TARGET;
+
+        begin apex_instance_admin.add_workspace(p_workspace_id=>8242400000000001,p_workspace=>''E24_TARGET_APP'',p_primary_schema=>''E24_TARGET'');end;
+
+        /
+
+        begin for r in (select object_name from dba_objects where owner=''UT3'' and object_type in (''PACKAGE'',''TYPE'')
+        and status=''VALID'') loop execute immediate ''grant execute on UT3.''||r.object_name||'' to E24_TARGET'';end loop;end;
+
+        /
+
+        exit
+
+        SQL
+
+        INPUT_LOG=result/context-prepare.log node controller/support/checks.cjs output
+
+        sql -nohistory -noupdates -home "$RUNNER_TEMP/private-sqlcl" -S /nolog <<SQL > result/native-profile.log
+
+        set echo off verify off
+
+        whenever sqlerror exit failure
+
+        connect -save e24-author -savepwd E24_OWNER/"$pw"@//127.0.0.1:1521/FREEPDB1
+
+        connect -save e24-target -savepwd E24_TARGET/"$pw"@//127.0.0.1:1521/FREEPDB1
+
+        exit
+
+        SQL
+
+        INPUT_LOG=result/native-profile.log node controller/support/checks.cjs output
+
+        printf ''%s\n'' ''parameter.e24_owner=e24_target'' ''parameter.apex.e24-qualify.schema=E24_TARGET'' ''parameter.apex.e24-qualify.workspace=E24_TARGET_APP''
+        ''parameter.apex.e24-qualify.appId=812103'' ''parameter.apex.e24-qualify.alias=E24-QUALIFY'' > "$RUNNER_TEMP/target.properties"
+
+        '
+    - name: Materialize independently committed Oracle source reference
+      run: 'cd candidate
+
+        sql -nohistory -noupdates -home "$RUNNER_TEMP/private-sqlcl" -S /nolog <<SQL | tee ../result/source-reference.log
+
+        whenever sqlerror exit failure rollback
+
+        connect -name e24-author
+
+        @$GITHUB_WORKSPACE/controller/platform/source-reference.sql
+
+        exit
+
+        SQL
+
+        INPUT_LOG=../result/source-reference.log node ../controller/support/checks.cjs output
+
+        node ../controller/platform/prepared-e24.cjs baseline
+
+        '
+    - name: Prepare disposable native PROJECT branch
+      run: 'git clone --no-hardlinks candidate "$RUNNER_TEMP/native"
+
+        git -C "$RUNNER_TEMP/native" config user.name ''E24 native qualification''
+
+        git -C "$RUNNER_TEMP/native" config user.email ''e24-qualification@users.noreply.github.com''
+
+        git -C "$RUNNER_TEMP/native" branch baseline ''${{ steps.bind.outputs.controller }}''
+
+        git -C "$RUNNER_TEMP/native" checkout -b e24case
+
+        mkdir -p "$RUNNER_TEMP/native/dist/releases/next"
+
+        '
+    - name: Stage candidate with native PROJECT
+      run: 'cd "$RUNNER_TEMP/native"
+
+        sql -nohistory -noupdates -home "$RUNNER_TEMP/private-sqlcl" -S /nolog <<''SQL'' | tee "$GITHUB_WORKSPACE/result/stage.log"
+
+        whenever sqlerror exit failure rollback
+
+        connect -name e24-target
+
+        project stage -branch-name baseline
+
+        exit
+
+        SQL
+
+        INPUT_LOG="$GITHUB_WORKSPACE/result/stage.log" node "$GITHUB_WORKSPACE/controller/support/checks.cjs" output
+
+        '
+    - name: Verify native PROJECT branch
+      run: 'cd "$RUNNER_TEMP/native"
+
+        sql -nohistory -noupdates -home "$RUNNER_TEMP/private-sqlcl" -S /nolog <<''SQL'' | tee "$GITHUB_WORKSPACE/result/verify.log"
+
+        whenever sqlerror exit failure rollback
+
+        connect -name e24-target
+
+        project verify -compared-branch-name baseline -verbose
+
+        exit
+
+        SQL
+
+        INPUT_LOG="$GITHUB_WORKSPACE/result/verify.log" node "$GITHUB_WORKSPACE/controller/support/checks.cjs" output
+
+        '
+    - name: Release through native PROJECT
+      run: 'cd "$RUNNER_TEMP/native"
+
+        sql -nohistory -noupdates -home "$RUNNER_TEMP/private-sqlcl" -S /nolog <<''SQL'' | tee "$GITHUB_WORKSPACE/result/release.log"
+
+        whenever sqlerror exit failure rollback
+
+        connect -name e24-target
+
+        project release -version 0.2.0
+
+        exit
+
+        SQL
+
+        INPUT_LOG="$GITHUB_WORKSPACE/result/release.log" node "$GITHUB_WORKSPACE/controller/support/checks.cjs" output
+
+        '
+    - name: Record native release commit and package exact source
+      run: 'cd "$RUNNER_TEMP/native"
+
+        git add .dbtools dist
+
+        git commit -m ''build: record native E24 qualification release''
+
+        git rev-parse HEAD > "$GITHUB_WORKSPACE/result/native-project-commit.txt"
+
+        echo "E24_NATIVE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+        sql -nohistory -noupdates -home "$RUNNER_TEMP/private-sqlcl" -S /nolog <<''SQL'' | tee "$GITHUB_WORKSPACE/result/package.log"
+
+        connect -name e24-target
+
+        project gen-artifact -name e24-cli -version 0.2.0 -format zip
+
+        exit
+
+        SQL
+
+        INPUT_LOG="$GITHUB_WORKSPACE/result/package.log" node "$GITHUB_WORKSPACE/controller/support/checks.cjs" output
+
+        cp artifact/e24-cli-0.2.0.zip "$GITHUB_WORKSPACE/result/"
+
+        git bundle create "$GITHUB_WORKSPACE/result/native-project.bundle" --all
+
+        sha256sum "$GITHUB_WORKSPACE/result/e24-cli-0.2.0.zip" > "$GITHUB_WORKSPACE/result/archive.sha256"
+
+        '
+    - name: Deploy exact native archive into mapped empty target
+      run: 'cd "$RUNNER_TEMP/native"
+
+        sql -nohistory -noupdates -home "$RUNNER_TEMP/private-sqlcl" -S /nolog <<SQL | tee "$GITHUB_WORKSPACE/result/deploy.log"
+
+        connect -name e24-target
+
+        project deploy -file $GITHUB_WORKSPACE/result/e24-cli-0.2.0.zip -defaults-file $RUNNER_TEMP/target.properties
+
+        exit
+
+        SQL
+
+        INPUT_LOG="$GITHUB_WORKSPACE/result/deploy.log" node "$GITHUB_WORKSPACE/controller/support/checks.cjs" output
+
+        '
+    - name: Capture deployed application through native PROJECT
+      run: 'mkdir "$RUNNER_TEMP/capture"
+
+        cd "$RUNNER_TEMP/capture"
+
+        git init -b capture
+
+        sql -nohistory -noupdates -home "$RUNNER_TEMP/private-sqlcl" -S /nolog <<''SQL'' | tee "$GITHUB_WORKSPACE/result/capture-init.log"
+
+        connect -name e24-target
+
+        project init -name e24capture -schemas E24_TARGET
+
+        project config set -name apex.apexlang -value true
+
+        exit
+
+        SQL
+
+        INPUT_LOG="$GITHUB_WORKSPACE/result/capture-init.log" node "$GITHUB_WORKSPACE/controller/support/checks.cjs" output
+
+        jq -e ''.sqlcl.version=="26.3.2.0"'' .dbtools/project.config.json
+
+        sql -nohistory -noupdates -home "$RUNNER_TEMP/private-sqlcl" -S /nolog <<''SQL'' | tee "$GITHUB_WORKSPACE/result/capture.log"
+
+        connect -name e24-target
+
+        project export -schemas E24_TARGET
+
+        exit
+
+        SQL
+
+        INPUT_LOG="$GITHUB_WORKSPACE/result/capture.log" node "$GITHUB_WORKSPACE/controller/support/checks.cjs" output
+
+        '
+    - name: Compare complete native application capture and bind prepared ABI
+      run: 'node controller/platform/prepared-e24.cjs apex-match
+
+        node controller/platform/prepared-e24.cjs manifest
+
+        '
+    - name: Explain relevant candidate suites
+      run: 'node controller/bin/apxTest.cjs run --base "$APXTEST_BASE" --explain > result/selection.json
+
+        cat result/selection.json
+
+        '
+    - name: Execute existing CLI against actual native installed application
+      id: execution
+      continue-on-error: true
+      run: 'node controller/bin/apxTest.cjs run --all --out "$RUNNER_TEMP/apxTest"
+
+        '
+    - name: Verify local feedback including complete approved inventory
+      id: feedback
+      continue-on-error: true
+      run: 'node controller/bin/apxTest.cjs verify --evidence "$RUNNER_TEMP/apxTest/evidence.json" --required e5,e6
+
+        '
+    - name: Preserve reports including genuine failed outcomes
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: raw-evidence-${{ github.run_id }}
+        path: ${{ runner.temp }}/apxTest/
+        if-no-files-found: warn
+        retention-days: 90
+    - name: Remove private profiles and disposable database
+      if: always()
+      run: "rm -rf \"$RUNNER_TEMP/private-sqlcl\"\nrm -f \"$E24_PRIVATE_FILE\" \"$APXTEST_PREPARED_JSON\" \"$RUNNER_TEMP/target.properties\"\
+        \ndocker rm -f e24-db\necho 'Private profiles and disposable database removed' > result/platform-cleanup.txt\n\nif\
+        \ test \"$INJECT_CLEANUP_FAILURE\" = true; then\n  echo 'Controlled platform cleanup failure after actual private/database\
+        \ removal' > result/platform-cleanup-injected-failure.txt\n  echo 'Controlled platform cleanup failure after actual\
+        \ removal' >&2\n  exit 1\nfi\n"
+      env:
+        INJECT_CLEANUP_FAILURE: ${{ github.event_name == 'workflow_dispatch' && inputs.cleanup_failure }}
+    - name: Preserve native lifecycle evidence
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: native-e24-${{ github.run_id }}
+        path: result/
+        retention-days: 90
+  testing:
+    name: Testing
+    needs:
+    - oracle
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      statuses: write
+      pull-requests: read
+      attestations: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+    - name: Checkout independently approved verifier
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        ref: ${{ vars.APXTEST_CONTROLLER }}
+        path: controller
+        persist-credentials: false
+    - name: Checkout tested candidate for verification
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        ref: ${{ needs.oracle.outputs.candidate }}
+        path: candidate
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Set up trusted Node runtime
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: '24'
+    - name: Install trusted verifier dependencies
+      working-directory: controller
+      run: npm ci --ignore-scripts
+    - name: Download this execution's native evidence
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093a
+      with:
+        name: raw-evidence-${{ github.run_id }}
+        path: ${{ runner.temp }}/apxTest
+    - name: Bind independent trust and expected origin
+      env:
+        TRUST: ${{ vars.APXTEST_TRUST }}
+      run: 'printf ''%s'' "$TRUST" > "$RUNNER_TEMP/trust.json"
+
+        origin=$(jq -cn --arg repository "$GITHUB_REPOSITORY" --arg workflow ''.github/workflows/testing.yml'' --arg controller
+        ''${{ needs.oracle.outputs.controller }}'' --arg run "$GITHUB_RUN_ID" --arg candidate ''${{ needs.oracle.outputs.candidate
+        }}'' --arg workflowSha "$GITHUB_WORKFLOW_SHA" ''$ARGS.named'')
+
+        echo "APXTEST_EXPECTED_ORIGIN=$origin" >> "$GITHUB_ENV"
+
+        '
+    - name: Attest native evidence using GitHub OIDC identity
+      id: attest
+      uses: actions/attest@badbb428b0055a04f53d6ce00bda98cf1c04e56e
+      with:
+        subject-path: ${{ runner.temp }}/apxTest/evidence.json
+    - name: Retain native attestation bundle
+      env:
+        BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+      run: cp "$BUNDLE" "$RUNNER_TEMP/apxTest/evidence.json.sigstore.json"
+    - name: Verify authenticated evidence with reusable action
+      uses: ./controller/action
+      with:
+        evidence: ${{ runner.temp }}/apxTest/evidence.json
+        root: ${{ github.workspace }}/candidate
+        policy: ${{ needs.oracle.outputs.controller }}
+        trust: ${{ runner.temp }}/trust.json
+        origin: ${{ env.APXTEST_EXPECTED_ORIGIN }}
+        required: ${{ needs.oracle.outputs.required }}
+    - name: Preserve authenticated outcome evidence
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: authenticated-evidence-${{ github.run_id }}
+        path: ${{ runner.temp }}/apxTest/
+        retention-days: 90
+      if: always()
+    - name: Require successful native execution and platform cleanup
+      env:
+        UPSTREAM_RESULT: ${{ needs.oracle.result }}
+      run: test "$UPSTREAM_RESULT" = success
+    - name: Publish only current PR candidate status
+      if: needs.oracle.outputs.pr != ''
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR: ${{ needs.oracle.outputs.pr }}
+        EXPECTED_HEAD: ${{ needs.oracle.outputs.head }}
+        EXPECTED_BASE: ${{ needs.oracle.outputs.base }}
+      run: 'gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+
+        test "$(jq -r .head.sha "$RUNNER_TEMP/pr.json")" = "$EXPECTED_HEAD"
+
+        test "$(jq -r .base.sha "$RUNNER_TEMP/pr.json")" = "$EXPECTED_BASE"
+
+        gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$EXPECTED_HEAD" -f state=success -f context=Testing -f target_url="https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+        '
+    - name: Publish failed PR Testing outcome
+      if: failure() && (github.event.pull_request.number || inputs.candidate_pr)
+      env:
+        GH_TOKEN: ${{ github.token }}
+        HEAD: ${{ needs.oracle.outputs.head || github.event.pull_request.head.sha }}
+        PR: ${{ github.event.pull_request.number || inputs.candidate_pr }}
+      run: 'if test -z "$HEAD"; then HEAD=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha); fi
+
+        gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD" -f state=failure -f context=Testing -f target_url="https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+        '

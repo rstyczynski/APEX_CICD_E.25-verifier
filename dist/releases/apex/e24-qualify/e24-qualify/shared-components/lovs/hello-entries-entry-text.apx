@@ -1,0 +1,12 @@
+lov hello-entries-entry-text (
+    name: HELLO_ENTRIES.ENTRY_TEXT
+    source {
+        tableName: HELLO_ENTRIES
+    }
+    columnMapping {
+        return: ENTRY_ID
+        display: ENTRY_TEXT
+        defaultSort: ENTRY_TEXT
+    }
+)
+

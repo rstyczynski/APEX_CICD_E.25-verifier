@@ -1,0 +1,96 @@
+breadcrumb breadcrumb (
+    name: Breadcrumb
+
+    entry greeting-history (
+        name: Greeting history
+        pageNumber: 10
+        execution {
+            sequence: 10
+        }
+        link {
+            target: {
+                page: 10
+            }
+        }
+    )
+
+    entry hello-configuration (
+        name: Hello configuration
+        pageNumber: 110
+        execution {
+            sequence: 10
+        }
+        link {
+            target: {
+                page: 110
+            }
+        }
+    )
+
+    entry hello-entries (
+        name: Hello entries
+        pageNumber: 100
+        execution {
+            sequence: 10
+        }
+        link {
+            target: {
+                page: 100
+            }
+        }
+    )
+
+    entry home (
+        name: Home
+        pageNumber: 1
+        execution {
+            sequence: 10
+        }
+        link {
+            target: {
+                page: 1
+            }
+        }
+    )
+
+    entry installed-components (
+        name: Installed components
+        pageNumber: 20
+        execution {
+            sequence: 10
+        }
+        link {
+            target: {
+                page: 20
+            }
+        }
+    )
+
+    entry world-configuration (
+        name: World configuration
+        pageNumber: 210
+        execution {
+            sequence: 10
+        }
+        link {
+            target: {
+                page: 210
+            }
+        }
+    )
+
+    entry world-entries (
+        name: World entries
+        pageNumber: 200
+        execution {
+            sequence: 10
+        }
+        link {
+            target: {
+                page: 200
+            }
+        }
+    )
+
+)
+

@@ -1,0 +1,7 @@
+{
+  "nativeSourceRepository": "rstyczynski/APEX_CICD_E.24",
+  "nativeReleaseCommit": "071fe7c859a8f96d97536da76c8024222637ebe0",
+  "nativeArchiveAlreadyPublishedIn": "rstyczynski/APEX_CICD progress/E.24/tests/hosted-native-46941173445",
+  "verifierBase": "Existing E.22 snapshot, also published in APEX_CICD; shared core/auth/CLI/action unchanged except version and prepared-context qualification",
+  "data": "Synthetic E.5/E.6 greeting qualification only; no credentials or production data"
+}

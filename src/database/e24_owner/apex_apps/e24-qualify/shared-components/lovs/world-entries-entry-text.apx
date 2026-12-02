@@ -1,0 +1,12 @@
+lov world-entries-entry-text (
+    name: WORLD_ENTRIES.ENTRY_TEXT
+    source {
+        tableName: WORLD_ENTRIES
+    }
+    columnMapping {
+        return: ENTRY_ID
+        display: ENTRY_TEXT
+        defaultSort: ENTRY_TEXT
+    }
+)
+
