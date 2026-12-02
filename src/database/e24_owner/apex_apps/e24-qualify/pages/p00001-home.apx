@@ -1,7 +1,7 @@
 page 1 (
     name: Secure greetings
     alias: HOME
-    title: Secure greetings
+    title: E25 replay — secure greetings
     appearance {
         pageTemplate: @/standard
         templateOptions: #DEFAULT#
@@ -95,7 +95,7 @@ page 1 (
 
     button submit-request (
         buttonName: SUBMIT_REQUEST
-        label: Submit greeting
+        label: Save E25 greeting
         layout {
             sequence: 10
             region: @country-scoped-greeting-request
@@ -113,7 +113,7 @@ page 1 (
         name: Submit country greeting
         type: executeCode
         source {
-            plsqlCode: begin secure_greetings.submit_request(:P1_REQUEST_KEY,:P1_COUNTRY,:P1_TEXT); null; end;
+            plsqlCode: begin secure_greetings.submit_request(:P1_REQUEST_KEY,:P1_COUNTRY,:P1_TEXT); /* E25 actor-story replay */ end;
         }
         execution {
             sequence: 10
